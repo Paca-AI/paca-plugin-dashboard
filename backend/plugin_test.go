@@ -42,7 +42,20 @@ func setupPlugin(t *testing.T) *plugintest.Context {
 	if err := p.Init(tc.PluginContext()); err != nil {
 		t.Fatal("Init failed:", err)
 	}
+	p.db = plugin.NewContextForTest(unscopingDB{tc.DB}, nil, nil, nil, nil, nil).DB()
 	return tc
+}
+
+// unscopingDB runs a scoped panel query against the in-memory database, which
+// cannot evaluate CTEs: it executes the author's query alone. The scoping
+// itself is covered by query_scope_test.go and by the e2e specs on Postgres.
+type unscopingDB struct{ *plugintest.InMemoryDB }
+
+func (d unscopingDB) Query(query string, params []any) (*plugin.DBQueryResult, error) {
+	if _, inner, ok := strings.Cut(query, " SELECT * FROM ("); ok && strings.HasPrefix(query, "SELECT * FROM (WITH ") {
+		query = strings.TrimSuffix(inner, ") AS panel_query) AS panel LIMIT 500")
+	}
+	return d.InMemoryDB.Query(query, params)
 }
 
 func callerReq() plugintest.Request {
@@ -368,10 +381,10 @@ func TestCreatePanel_RejectsUnguardedQuery(t *testing.T) {
 			WithJSONBody(map[string]any{
 				"type":  "table",
 				"title": "Unscoped",
-				"query": "SELECT id, title FROM tasks", // no {{project_id}} placeholder
+				"query": "SELECT id FROM workflows",
 			}))
 	if res.StatusCode != 400 {
-		t.Fatalf("expected 400 (query must be project-scoped), got %d: %s", res.StatusCode, res.BodyString())
+		t.Fatalf("expected 400 (table not available to project panels), got %d: %s", res.StatusCode, res.BodyString())
 	}
 }
 
@@ -626,27 +639,17 @@ func TestPreviewQuery_RejectsForbiddenKeyword(t *testing.T) {
 	}
 }
 
-// TestPreviewQuery_NoLongerRestrictsTablesByWhitelist pins the removal of
-// query_guard.go's old per-table read whitelist: a table that was never on
-// it (unlike "tasks", seeded in setupPlugin) must still be reachable once
-// it satisfies every other rule (single SELECT, project-scoped placeholder,
-// no forbidden keywords). Which columns are sensitive is the host's job now
-// (services/api/internal/platform/plugin/runtime.go's sensitiveFields/core
-// registry), not something this plugin's own guard decides — that
-// redaction isn't exercised by plugintest's InMemoryDB, so it's covered by
-// the API's own test suite, not here.
-func TestPreviewQuery_NoLongerRestrictsTablesByWhitelist(t *testing.T) {
+// TestPreviewQuery_RejectsTableOutsideTheProjectList pins that a project
+// panel cannot read a table the guard does not know how to scope.
+func TestPreviewQuery_RejectsTableOutsideTheProjectList(t *testing.T) {
 	tc := setupPlugin(t)
-	tc.DB.SeedRows("workflows", []string{"id", "project_id", "name"}, [][]any{
-		{"workflow-1", testProjectID, "Some workflow"},
-	})
 
 	res := tc.Call("POST", "/dashboard/query/preview",
 		callerReq().WithJSONBody(map[string]string{
 			"query": "SELECT id, name FROM workflows WHERE project_id = {{project_id}}",
 		}))
-	if res.StatusCode != 200 {
-		t.Fatalf("expected 200 (table-level whitelist no longer applies), got %d: %s", res.StatusCode, res.BodyString())
+	if res.StatusCode != 400 {
+		t.Fatalf("expected 400, got %d: %s", res.StatusCode, res.BodyString())
 	}
 }
 
@@ -673,12 +676,6 @@ func TestPreviewAdminQuery_AllowsCrossProjectNoPlaceholder(t *testing.T) {
 
 // ── query_guard.go unit tests (no HTTP layer) ────────────────────────────────
 
-func TestValidateQuery_RequiresProjectPlaceholder(t *testing.T) {
-	if _, err := validateQuery("SELECT id FROM tasks", true); err == nil {
-		t.Fatal("expected error for missing {{project_id}} placeholder")
-	}
-}
-
 func TestValidateQuery_AppendsDefaultLimit(t *testing.T) {
 	safe, err := validateQuery("SELECT id FROM tasks WHERE project_id = {{project_id}}", true)
 	if err != nil {
@@ -701,47 +698,13 @@ func TestValidateQuery_RejectsDollarOneDirectUse(t *testing.T) {
 	}
 }
 
-// TestValidateQuery_RejectsDuplicatedPlaceholderTautology pins the fix for a
-// real cross-project data leak: the old guard only checked that
-// {{project_id}} appeared *somewhere* in the query, so a self-comparison
-// like this one passed validation and became an always-true "$1 = $1"
-// filter after substitution — returning every row in the table, across
-// every project, regardless of the caller's own project_id.
-func TestValidateQuery_RejectsDuplicatedPlaceholderTautology(t *testing.T) {
-	if _, err := validateQuery("SELECT id FROM tasks WHERE '{{project_id}}' = '{{project_id}}'", true); err == nil {
-		t.Fatal("expected error: duplicated placeholder forms an always-true tautology")
-	}
-}
-
-// TestValidateQuery_RejectsOrShortCircuit pins the fix for the second
-// concrete bypass the old "contains the token somewhere" check allowed: a
-// correctly-used placeholder rendered moot by a sibling top-level OR, which
-// would return rows regardless of project since the OR's other branch is
-// always true.
-func TestValidateQuery_RejectsOrShortCircuit(t *testing.T) {
-	if _, err := validateQuery("SELECT id FROM tasks WHERE 1=1 OR project_id = {{project_id}}", true); err == nil {
-		t.Fatal("expected error: a top-level OR can bypass the project filter")
-	}
-}
-
-// TestValidateQuery_RejectsNonEqualityPlaceholderUse guards against a
-// variant of the same class of bug: a comparison operator other than "="
-// (e.g. "!=") inverts the filter into "every other project" instead of
-// "just mine".
-func TestValidateQuery_RejectsNonEqualityPlaceholderUse(t *testing.T) {
-	if _, err := validateQuery("SELECT id FROM tasks WHERE project_id != {{project_id}}", true); err == nil {
-		t.Fatal("expected error: != inverts the project filter instead of scoping to it")
-	}
-}
-
 // TestValidateQuery_AllowsOrInsideStringLiteral guards against a
-// too-aggressive fix: "OR" appearing as ordinary text inside a quoted
-// string literal (not the SQL keyword) must not trip the OR ban.
+// too-aggressive check: string literals reach the database unchanged.
 func TestValidateQuery_AllowsOrInsideStringLiteral(t *testing.T) {
 	safe, err := validateQuery(
 		"SELECT id FROM tasks WHERE project_id = {{project_id}} AND title = 'Manager or Director'", true)
 	if err != nil {
-		t.Fatalf("unexpected error for OR inside a string literal: %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
 	if !strings.Contains(safe, "Manager or Director") {
 		t.Fatalf("expected the string literal to survive validation unchanged, got %q", safe)
@@ -757,70 +720,6 @@ func TestValidateQuery_RejectsUnion(t *testing.T) {
 	if _, err := validateQuery(
 		"SELECT id, title FROM tasks WHERE project_id = {{project_id}} UNION SELECT id, title FROM tasks", true); err == nil {
 		t.Fatal("expected error: UNION can append unfiltered rows from a second SELECT")
-	}
-}
-
-// TestValidateQuery_RejectsPlaceholderInsideSubquery pins the fix for a
-// decoy filter: a placeholder-equality that satisfies a naive text search
-// while sitting inside an unrelated nested subquery doesn't actually
-// constrain which rows the outer query returns.
-func TestValidateQuery_RejectsPlaceholderInsideSubquery(t *testing.T) {
-	if _, err := validateQuery(
-		"SELECT id, title FROM tasks WHERE (SELECT 1 FROM projects WHERE id = {{project_id}}) IS NOT NULL", true); err == nil {
-		t.Fatal("expected error: placeholder used inside a nested subquery doesn't filter the outer query's rows")
-	}
-}
-
-// TestValidateQuery_RejectsPlaceholderAgainstWrongColumn pins the fix for a
-// decoy cross join: comparing the placeholder against an unrelated column
-// (here projects.id, a different table's primary key) leaves the actually
-// -returned table's rows completely unfiltered.
-func TestValidateQuery_RejectsPlaceholderAgainstWrongColumn(t *testing.T) {
-	if _, err := validateQuery(
-		"SELECT id, title FROM tasks, projects WHERE projects.id = {{project_id}}", true); err == nil {
-		t.Fatal("expected error: placeholder must filter a project_id column, not an unrelated column")
-	}
-}
-
-// TestValidateQuery_RejectsOrHiddenByQuotedIdentifier pins the fix for a
-// string-tracking desync: an apostrophe inside a double-quoted identifier
-// (valid SQL, e.g. an alias) used to desync the old single-quote-only
-// literal tracker, making everything after it invisible to the OR check.
-func TestValidateQuery_RejectsOrHiddenByQuotedIdentifier(t *testing.T) {
-	if _, err := validateQuery(
-		`SELECT id, 1 AS "it's" FROM tasks WHERE project_id = {{project_id}} OR 1=1`, true); err == nil {
-		t.Fatal("expected error: a bare OR must still be caught after a double-quoted identifier containing an apostrophe")
-	}
-}
-
-// TestValidateQuery_AllowsQualifiedProjectIdInJoin guards against a
-// too-aggressive fix: an ordinary explicit JOIN, with the placeholder
-// filtering an alias-qualified project_id column, is the documented
-// supported shape and must keep working.
-func TestValidateQuery_AllowsQualifiedProjectIdInJoin(t *testing.T) {
-	safe, err := validateQuery(
-		"SELECT t.id, u.username FROM tasks t JOIN users u ON u.id = t.assignee_id WHERE t.project_id = {{project_id}}", true)
-	if err != nil {
-		t.Fatalf("unexpected error for an alias-qualified project_id filter in a joined query: %v", err)
-	}
-	if !containsLimit(safe) {
-		t.Fatalf("expected LIMIT to be appended, got %q", safe)
-	}
-}
-
-// TestValidateQuery_AllowsCteWithTopLevelFilter guards against a
-// too-aggressive fix: a WITH/CTE query is a documented supported shape as
-// long as the project_id filter is in the outer query's own WHERE, which is
-// what every real usage pattern in this file does.
-func TestValidateQuery_AllowsCteWithTopLevelFilter(t *testing.T) {
-	safe, err := validateQuery(
-		"WITH recent AS (SELECT id, title FROM tasks ORDER BY created_at DESC) "+
-			"SELECT * FROM recent WHERE project_id = {{project_id}}", true)
-	if err != nil {
-		t.Fatalf("unexpected error for a CTE with the placeholder filter at the outer top level: %v", err)
-	}
-	if !containsLimit(safe) {
-		t.Fatalf("expected LIMIT to be appended, got %q", safe)
 	}
 }
 

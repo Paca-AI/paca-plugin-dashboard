@@ -2,18 +2,15 @@
  * presets.ts — curated SQL query templates for common panel setups (task
  * status breakdowns, sprint burndown/burnup, overdue tasks, etc.), so users
  * don't have to hand-write raw SQL from scratch to get a useful dashboard
- * going. Each preset is validated against backend/query_guard.go's actual
- * rules (table whitelist, {{project_id}} placeholder requirement per scope,
- * forbidden keywords) — see the dev notes in that file before adding more.
+ * going. Each preset is validated against backend/query_guard.go and
+ * query_scope.go — see the dev notes in those files before adding more.
  *
  * Burndown/burnup scoping: rather than making the user hand-edit a sprint
  * UUID into the query text, both sprint-based presets pick the project's most
  * recently started active sprint and produce one row per day from its start
  * date to today (generate_series), counting tasks with correlated subqueries.
  * That shape is forced by the guard: compound SELECTs (UNION/INTERSECT/EXCEPT)
- * are forbidden, and {{project_id}} must appear exactly once, as a top-level
- * equality filter — so the sprint is selected in the outer query, not in a
- * nested one. To chart a specific sprint instead, replace the start_date
+ * are forbidden. To chart a specific sprint instead, replace the start_date
  * condition with `AND s.id = '<uuid>'`.
  */
 

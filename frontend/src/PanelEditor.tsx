@@ -9,8 +9,8 @@
  * `overflow-y-auto min-h-0`) mirrors RoleFormDialog.tsx / ProjectRoleFormDialog.tsx,
  * the host's own pattern for dialogs whose content can exceed viewport height.
  *
- * Query-safety UX: the SQL textarea shows the {{project_id}} placeholder
- * requirement inline (project/integration scope only), and any 400 from
+ * Query-safety UX: the SQL textarea shows what a project-scoped query can
+ * read inline (project/integration scope only), and any 400 from
  * the backend's query guard (see backend/query_guard.go) is surfaced
  * verbatim under a "Preview" button before Save is even attempted.
  */
@@ -185,7 +185,7 @@ export function PanelEditor({ scope, panel, onSave, onCancel, onPreview, saving 
               label="SQL query"
               hint={
                 isProjectScoped
-                  ? 'Must include the literal placeholder "{{project_id}}" in a WHERE/ON/HAVING clause — the backend rejects project-scoped queries without it (see query safety rules).'
+                  ? "Reads this project's tasks, task_statuses, task_types, task_assignees, sprints, projects, project_members and accounts."
                   : "Admin-scope queries are cross-project — no project_id placeholder needed."
               }
             >

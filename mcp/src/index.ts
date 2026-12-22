@@ -137,7 +137,7 @@ const chartTypeProp = {
 const queryProp = {
 	type: "string",
 	description:
-		"Required when type is 'chart' or 'table'. A single read-only SELECT (or WITH ... SELECT) statement — see the paca-dashboard-builder skill for the full query safety model (forbidden keywords, the {{project_id}} placeholder, and curated preset queries to start from). Not used for 'text' panels.",
+		"Required when type is 'chart' or 'table'. A single read-only SELECT statement — see the paca-dashboard-builder skill for the full query safety model (forbidden keywords, the tables a project panel can read, and curated preset queries to start from). Not used for 'text' panels.",
 };
 
 const contentProp = {

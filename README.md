@@ -138,38 +138,25 @@ could express) or build a full query builder (large scope for a v1), this
 plugin ships a **guarded raw-SQL** model — see `backend/query_guard.go` for
 the authoritative implementation:
 
-1. Exactly one statement, and it must start with `SELECT` or `WITH`. No
-   `INSERT`/`UPDATE`/`DELETE`/`DROP`/`ALTER`/`CREATE`/`GRANT`/`TRUNCATE`/
-   `COPY`/`CALL`/`EXPLAIN`/`VACUUM`, and nothing after a trailing `;`.
+1. Exactly one `SELECT` statement. No `INSERT`/`UPDATE`/`DELETE`/`DROP`/
+   `ALTER`/`CREATE`/`GRANT`/`TRUNCATE`/`COPY`/`CALL`/`EXPLAIN`/`VACUUM`, and
+   nothing after a trailing `;`.
 2. No `information_schema`/`pg_catalog`/`pg_*` introspection, `dblink`,
    `lo_*`, or `COPY` — closes standard sandbox-escape tricks.
-3. **Project/integration-scoped queries must use the literal placeholder
-   `{{project_id}}` exactly once, as a direct `<column> = {{project_id}}`
-   (or reversed) equality filter, with no bare `OR` anywhere in the
-   query.** The guard substitutes it with `$1` and binds the caller's real
-   `project_id` — this is what actually prevents cross-project data
-   leakage, by forcing every project-scoped query to filter itself in a way
-   that can't be short-circuited (a duplicated/self-compared placeholder, a
-   comparison operator other than `=`, or a sibling `OR` can all make the
-   filter match regardless of project — see `validateProjectScopePlaceholder`
-   in `query_guard.go`). Need a multi-value filter? Use `IN (...)` instead
-   of `OR`. Admin-scope queries are intentionally cross-project and skip
-   this requirement (and reject the placeholder if present).
-4. An explicit `LIMIT 500` is appended when the query doesn't already
-   declare one.
+3. **Project/integration-scoped queries read only the current project.**
+   The guard redefines each table a panel may read as a CTE holding that
+   project's rows (`backend/query_scope.go`), so the scoping does not depend
+   on the author's `WHERE` clause. The readable tables are `tasks`, `task_statuses`, `task_types`, `task_assignees`, `sprints`, `projects`, `project_members` and `accounts`
+   (`accounts`: the project's members, without credentials). Any other table,
+   schema-qualified names, comments, backslashes and functions that are not
+   on the allow list are rejected. `{{project_id}}` is optional and replaced
+   with the project's id. Admin-scope queries are intentionally cross-project.
+4. A project query returns at most 500 rows. An admin query gets `LIMIT 500`
+   when it doesn't declare one.
 
-There used to be a fifth rule here: a per-table read whitelist restricting
-which tables could appear after `FROM`/`JOIN`, which is how sensitive
-tables (`users.password_hash`, `api_keys`, etc.) and other plugins' tables
-were kept out of panel queries. That's gone — table-level access is no
-longer this plugin's concern. The API host itself now redacts any column a
-plugin declares sensitive (`plugin.json`'s `backend.sensitiveFields`, plus a
-host-side registry for platform secrets like `users.password_hash`) to
-`"***"` for every caller except the declared owner or an explicit requester
-(`backend.requestedSensitiveFields`) — see
-`services/api/internal/platform/plugin/runtime.go`. A panel query against
-`users` or another plugin's schema now reaches Postgres; it just comes back
-with sensitive values masked, same as any other plugin would see.
+The API host grants a plugin read access to every core table and only masks
+secret columns as `"***"`, so limiting a query to one project is this
+plugin's job.
 
 This is a pattern-based guard, not a full SQL parser — deliberately
 conservative, rejecting anything it can't confidently classify as safe
@@ -288,8 +275,8 @@ changes in `backend/plugin.go`.
 
 `skills/paca-dashboard-builder/SKILL.md` teaches an AI agent how to build a
 dashboard end-to-end using the tools above: resolving the right view across
-the three scopes, the query safety model (the `{{project_id}}` placeholder,
-forbidden keywords, the implicit `LIMIT 500`), a schema reference for the
+the three scopes, the query safety model (project scoping, forbidden
+keywords, the 500-row bound), a schema reference for the
 host's task/sprint tables, and a library of copy-paste preset queries (status
 breakdowns, burndown/burnup, workload, overdue tasks, sprint velocity) so the
 agent doesn't have to hand-write SQL against an unfamiliar schema. Registered
@@ -391,7 +378,7 @@ Routed at `/admin/plugins/com.paca.dashboard/dashboard` via the `admin` nav
 item declared in `plugin.json`, requiring the global-scope `dashboard:view`
 custom permission (panel mutations require `dashboard:manage`) — see
 "Authorization" above. Fetches (get-or-creates) the instance-wide singleton
-dashboard view; its panel queries are cross-project and do not require the
+dashboard view; its panel queries are cross-project and must not use the
 `{{project_id}}` placeholder.
 
 ### `view` — `DashboardIntegrationView`
