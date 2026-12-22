@@ -6,7 +6,7 @@
  * instance-wide singleton dashboard view and renders it through the same
  * shared DashboardBody used by ProjectDashboardPage and
  * DashboardIntegrationView — admin-scope queries are cross-project (no
- * {{project_id}} placeholder required, see query_guard.go).
+ * {{project_id}} placeholder, see query_guard.go).
  */
 
 import { PluginApiClient, PluginQueryClientProvider } from "@paca-ai/plugin-sdk-react";

@@ -95,14 +95,15 @@ test.describe("Dashboard plugin", () => {
 		await expect(page.getByText("Ship on Friday")).toHaveCount(0);
 	});
 
-	test("refuses queries that write, escape the project filter or read the catalog", async ({
+	test("refuses queries that write or read what cannot be limited to the project", async ({
 		request,
 	}) => {
 		const { projectId } = await seed(request, "guard");
 		for (const query of [
 			"DELETE FROM tasks WHERE project_id = {{project_id}}",
-			"SELECT title FROM tasks",
-			`${COUNT_TASKS} OR 1=1`,
+			"SELECT title FROM public.tasks",
+			"SELECT title FROM documents",
+			"SELECT id FROM users",
 			`${COUNT_TASKS} UNION SELECT COUNT(*) FROM tasks`,
 			`${COUNT_TASKS}; DROP TABLE tasks`,
 			"SELECT table_name FROM information_schema.tables WHERE project_id = {{project_id}}",
@@ -136,6 +137,40 @@ test.describe("Dashboard plugin", () => {
 			dashboardUrl(own.projectId, `/views/${other.viewId}`),
 		);
 		expect(foreign.status()).toBe(404);
+	});
+
+	test("no query shape reads another project's rows", async ({ request }) => {
+		const own = await seed(request, "scope_own");
+		const other = await seed(request, "scope_other");
+		await createTask(request, own.projectId, `${PREFIX}visible`);
+		await createTask(request, other.projectId, `${PREFIX}hidden`);
+		const preview = async (query: string) => {
+			const response = await request.post(
+				dashboardUrl(own.projectId, "/query/preview"),
+				{ data: { query } },
+			);
+			expect(response.status(), `${query}: ${await response.text()}`).toBe(200);
+			return JSON.stringify((await response.json()).data.rows);
+		};
+
+		for (const query of [
+			"SELECT title FROM tasks",
+			"SELECT title FROM tasks WHERE project_id = {{project_id}} OR 1=1",
+			"SELECT b.title FROM tasks a, tasks b WHERE a.project_id = {{project_id}}",
+			"SELECT b.title FROM tasks a CROSS JOIN tasks b WHERE a.project_id = {{project_id}}",
+			"SELECT (SELECT string_agg(title, ',') FROM tasks) AS title",
+		]) {
+			const rows = await preview(query);
+			expect(rows, query).toContain(`${PREFIX}visible`);
+			expect(rows, query).not.toContain(`${PREFIX}hidden`);
+		}
+		expect(await preview("SELECT name FROM projects")).not.toContain(
+			"scope_other",
+		);
+		// The admin's account is a member of both projects, and listed once.
+		expect(await preview("SELECT COUNT(*) AS n FROM accounts")).toBe(
+			'[{"n":1}]',
+		);
 	});
 
 	test("a member without the dashboard permissions is refused", async ({

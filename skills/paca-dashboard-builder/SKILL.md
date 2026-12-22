@@ -62,13 +62,13 @@ Every panel tool needs a `viewId`. Get one first:
 
 ### Query safety rules (enforced server-side, not optional)
 
-- Exactly one statement, and it must start with `SELECT` or `WITH`. No `INSERT`/`UPDATE`/`DELETE`/`DROP`/`ALTER`/`CREATE`/`GRANT`/`TRUNCATE`/`COPY`/`CALL`/`EXPLAIN`/`VACUUM`, and nothing after a trailing `;`.
+- Exactly one `SELECT` statement (project and integration scope reject `WITH`). No `INSERT`/`UPDATE`/`DELETE`/`DROP`/`ALTER`/`CREATE`/`GRANT`/`TRUNCATE`/`COPY`/`CALL`/`EXPLAIN`/`VACUUM`, and nothing after a trailing `;`.
 - No `information_schema`/`pg_catalog`/`pg_*` introspection, `dblink`, `lo_*`.
-- **Project and integration-scope queries must contain the literal placeholder `{{project_id}}` exactly once, as a top-level equality filter against a `project_id` column** (e.g. `WHERE t.project_id = {{project_id}}`), never inside a subquery and never next to a bare `OR` — this is what scopes the query to the caller's own project; the guard substitutes it with a bound `$1` server-side. Select per-project rows in the outer query and keep subqueries correlated to it instead of repeating the placeholder. Never write `$1` yourself — it's reserved and will be rejected.
-- No compound SELECTs: `UNION`, `INTERSECT` and `EXCEPT` are rejected (a second branch would escape the project filter). Build time series with `generate_series` and correlated `COUNT(*)` subqueries instead — see the burndown preset.
-- A query that reads a table with sensitive columns (e.g. `agents`, `users`) may use subqueries only as `IN`/`EXISTS`/`ANY`/`ALL`/`SOME` operands; join those tables at the top level instead.
+- **Project and integration-scope queries see only the current project.** The readable tables are `tasks`, `task_statuses`, `task_types`, `task_assignees`, `sprints`, `projects`, `project_members` and `accounts`; any other table is rejected. `{{project_id}}` is replaced with the project's id and is optional. Don't use schema names (`public.tasks`), comments, backslashes or `$1`, and stick to ordinary aggregate, date, text and window functions.
+- No compound SELECTs: `UNION`, `INTERSECT` and `EXCEPT` are rejected. Build time series with `generate_series` and correlated `COUNT(*)` subqueries instead — see the burndown preset.
+- Admin scope: a query that reads a table with sensitive columns (e.g. `agents`, `users`) may use subqueries only as `IN`/`EXISTS`/`ANY`/`ALL`/`SOME` operands; join those tables at the top level instead.
 - **Admin-scope queries must NOT contain `{{project_id}}`** — they're intentionally cross-project.
-- A `LIMIT 500` is appended automatically if the query doesn't already declare one — don't rely on getting more than 500 rows back.
+- Results stop at 500 rows.
 - This is a pattern-based guard, not a full SQL parser: prefer straightforward SELECTs over cleverness that might trip a keyword match.
 
 ## Step 3 — create or update the panel

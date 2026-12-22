@@ -132,28 +132,15 @@ func TestUpdatePanel_InvalidatesCachedData(t *testing.T) {
 
 	// Narrowing the panel's query must invalidate its cached result —
 	// otherwise this would keep serving the old 2-row result for up to
-	// panelDataCacheTTL after the edit. query_guard.go now requires the
-	// {{project_id}} placeholder to be used as a direct "project_id =
-	// {{project_id}}" equality filter and rejects comparing it against any
-	// other column (see validateProjectScopePlaceholder /
-	// placeholderComparisonRe) — so the previous version of this test,
-	// which compared it against tasks.id to force a deterministic 0-row
-	// result, is no longer a valid panel query. That's exactly the class of
-	// decoy filter the guard now closes (a placeholder-equality against an
-	// unrelated column doesn't actually scope the returned rows), so this
-	// test needs a different way to get a deterministic, different-from-
-	// before result. Querying dashboard_views instead of tasks does that
-	// while still using a single valid `project_id = {{project_id}}`
-	// filter: this project has exactly one dashboard_views row (the view
-	// fetched at the top of this test), versus tasks' two, and
-	// plugintest.InMemoryDB's minimal parser (col = $N chains only) has no
-	// trouble with it.
+	// panelDataCacheTTL after the edit. sprints has one row for this project,
+	// against tasks' two.
+	tc.DB.SeedRows("sprints", []string{"id", "project_id", "name"}, [][]any{{"sprint-1", testProjectID, "One"}})
 	patchRes := tc.Call("PATCH", "/dashboard/views/:viewId/panels/:panelId",
 		withPathParams(callerReq(), map[string]string{"viewId": view.ID, "panelId": panel.ID}).
 			WithJSONBody(map[string]any{
 				"type":  "table",
 				"title": "My tasks",
-				"query": "SELECT id, name FROM dashboard_views WHERE project_id = {{project_id}}",
+				"query": "SELECT id, name FROM sprints WHERE project_id = {{project_id}}",
 			}))
 	if patchRes.StatusCode != 200 {
 		t.Fatalf("expected 200 updating the panel's query, got %d: %s", patchRes.StatusCode, patchRes.BodyString())
@@ -161,7 +148,7 @@ func TestUpdatePanel_InvalidatesCachedData(t *testing.T) {
 
 	second := panelDataRows(t, tc.Call("POST", "/dashboard/views/:viewId/panels/:panelId/data", dataReq))
 	if len(second) != 1 {
-		t.Fatalf("expected the updated query's 1-row result (this project's own dashboard_views row) after cache invalidation, got %d: %+v", len(second), second)
+		t.Fatalf("expected the updated query's 1-row result (this project's sprint) after cache invalidation, got %d: %+v", len(second), second)
 	}
 }
 
